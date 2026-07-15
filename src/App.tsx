@@ -143,6 +143,8 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [loadingStep, setLoadingStep] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
+  const [showErrorDetail, setShowErrorDetail] = useState<boolean>(false);
   const [copiedOriginal, setCopiedOriginal] = useState<boolean>(false);
   const [copiedRefactored, setCopiedRefactored] = useState<boolean>(false);
   const [activeTooltipLine, setActiveTooltipLine] = useState<number | null>(null);
@@ -194,10 +196,13 @@ export default function App() {
   const analyzeABAPCode = async () => {
     if (!legacyCode.trim()) {
       setErrorMsg("분석할 ABAP 코드를 먼저 입력해주세요.");
+      setErrorDetail(null);
       return;
     }
     setLoading(true);
     setErrorMsg(null);
+    setErrorDetail(null);
+    setShowErrorDetail(false);
     
     // Simulate interactive analysis phases for premium UX
     const steps = [
@@ -223,11 +228,31 @@ export default function App() {
         body: JSON.stringify({ code: legacyCode })
       });
 
-      const data = await response.json();
+      const responseText = await response.text();
       clearInterval(stepInterval);
 
       if (!response.ok) {
-        throw new Error(data.error || "분석 과정 중 예상치 못한 에러가 발생했습니다.");
+        let errorMessage = "분석 과정 중 서버에서 에러가 발생했습니다.";
+        try {
+          const parsedError = JSON.parse(responseText);
+          errorMessage = parsedError.error || parsedError.details || errorMessage;
+        } catch (e) {
+          // If not JSON, it is HTML or text error
+        }
+        setErrorMsg(errorMessage);
+        setErrorDetail(responseText);
+        setAnalysisResult(null);
+        return;
+      }
+
+      let data: AnalyzeResponse;
+      try {
+        data = JSON.parse(responseText);
+      } catch (jsonErr: any) {
+        setErrorMsg("서버로부터 올바르지 않은 형식의 데이터가 수신되었습니다 (JSON 파싱 에러).");
+        setErrorDetail(`[수신된 원본 데이터 전문]\n\n${responseText}\n\n[파싱 에러 메시지]\n${jsonErr.message}`);
+        setAnalysisResult(null);
+        return;
       }
 
       setAnalysisResult(data);
@@ -249,7 +274,8 @@ export default function App() {
       ]);
     } catch (err: any) {
       clearInterval(stepInterval);
-      setErrorMsg(err.message || "서버와 통신하는 과정에서 오류가 발생했습니다.");
+      setErrorMsg("서버와 통신하는 과정에서 예외가 발생했습니다.");
+      setErrorDetail(err.stack || err.message || JSON.stringify(err));
       setAnalysisResult(null);
     } finally {
       setLoading(false);
@@ -271,6 +297,9 @@ export default function App() {
     setChatHistory(prev => [...prev, userMsg]);
     if (!customPrompt) setUserInput("");
     setChatLoading(true);
+    setErrorMsg(null);
+    setErrorDetail(null);
+    setShowErrorDetail(false);
 
     try {
       const response = await fetch("/api/abap/chat", {
@@ -284,9 +313,35 @@ export default function App() {
         })
       });
 
-      const data = await response.json();
+      const responseText = await response.text();
+
       if (!response.ok) {
-        throw new Error(data.error || "답변을 받아오는 도중 에러가 발생했습니다.");
+        let errorMessage = "채팅 응답을 받아오는 도중 에러가 발생했습니다.";
+        try {
+          const parsedError = JSON.parse(responseText);
+          errorMessage = parsedError.error || parsedError.details || errorMessage;
+        } catch (e) {}
+
+        setErrorMsg(errorMessage);
+        setErrorDetail(responseText);
+
+        const errorAssistantMsg: ChatMessage = {
+          id: Math.random().toString(),
+          role: "assistant",
+          text: `오류가 발생하여 요청을 처리하지 못했습니다: ${errorMessage}`,
+          timestamp: new Date()
+        };
+        setChatHistory(prev => [...prev, errorAssistantMsg]);
+        return;
+      }
+
+      let data: any;
+      try {
+        data = JSON.parse(responseText);
+      } catch (jsonErr: any) {
+        setErrorMsg("서버로부터 올바르지 않은 형식의 대화 데이터가 수신되었습니다.");
+        setErrorDetail(`[수신된 원본 데이터 전문]\n\n${responseText}`);
+        return;
       }
 
       // Update refactored code and metadata if they are updated
@@ -309,6 +364,8 @@ export default function App() {
 
       setChatHistory(prev => [...prev, assistantMsg]);
     } catch (err: any) {
+      setErrorMsg("채팅 중 통신 예외가 발생했습니다.");
+      setErrorDetail(err.stack || err.message || JSON.stringify(err));
       const errorAssistantMsg: ChatMessage = {
         id: Math.random().toString(),
         role: "assistant",
@@ -1152,19 +1209,62 @@ export default function App() {
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 30 }}
-            className="fixed bottom-6 right-6 z-50 bg-white border border-[#e0e0e0] shadow-2xl p-5 rounded-2xl max-w-md flex items-start gap-3 text-xs text-[#1d1d1f]"
+            className="fixed bottom-6 right-6 z-50 bg-white border border-red-200 shadow-2xl p-5 rounded-2xl w-[90%] max-w-lg flex flex-col gap-3 text-xs text-[#1d1d1f]"
           >
-            <AlertCircle className="w-5 h-5 text-red-500 mt-0.5 flex-shrink-0" />
-            <div className="flex-1 space-y-1">
-              <span className="font-bold text-red-600 block">오류가 감지되었습니다</span>
-              <p className="text-[#7a7a7a] leading-relaxed font-light">{errorMsg}</p>
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-red-500 mt-0.5 flex-shrink-0" />
+              <div className="flex-1 space-y-1">
+                <span className="font-bold text-red-600 block">오류가 감지되었습니다</span>
+                <p className="text-[#1d1d1f] leading-relaxed font-normal">{errorMsg}</p>
+              </div>
+              <button 
+                onClick={() => {
+                  setErrorMsg(null);
+                  setErrorDetail(null);
+                  setShowErrorDetail(false);
+                }}
+                className="text-[#7a7a7a] hover:text-[#1d1d1f] font-semibold text-xs px-1 transition-colors"
+              >
+                ✕
+              </button>
             </div>
-            <button 
-              onClick={() => setErrorMsg(null)}
-              className="text-[#7a7a7a] hover:text-[#1d1d1f] font-semibold text-xs px-1"
-            >
-              ✕
-            </button>
+
+            {errorDetail && (
+              <div className="mt-1 border-t border-red-100 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowErrorDetail(!showErrorDetail)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0066cc] hover:underline"
+                >
+                  {showErrorDetail ? "▲ 상세 에러 로그 접기" : "▼ 상세 에러 로그 전문 펼쳐보기"}
+                </button>
+
+                <AnimatePresence>
+                  {showErrorDetail && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: "auto" }}
+                      exit={{ opacity: 0, height: 0 }}
+                      className="overflow-hidden mt-2"
+                    >
+                      <div className="bg-red-50/70 border border-red-100 rounded-lg p-3 max-h-64 overflow-y-auto font-mono text-[10px] text-red-800 whitespace-pre-wrap break-all custom-scrollbar">
+                        {errorDetail}
+                      </div>
+                      <div className="mt-1.5 text-[9px] text-slate-500 flex justify-between items-center px-1">
+                        <span>💡 HTML 형식의 에러일 경우 Vercel 500 에러를 나타낼 수 있습니다.</span>
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard.writeText(errorDetail)}
+                          className="text-[#0066cc] hover:underline font-medium"
+                        >
+                          로그 복사
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
